@@ -10,6 +10,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Stable signing key
+        run: |
+          if [ ! -f release.keystore ]; then
+            keytool -genkeypair -keystore release.keystore -storetype pkcs12 -storepass android -keypass android -alias k -keyalg RSA -keysize 2048 -validity 36500 -dname "CN=LocSaver"
+            git config user.name github-actions
+            git config user.email actions@github.com
+            git add release.keystore
+            git commit -m "add signing key"
+            git push
+          fi
       - name: Create project files
         run: |
           mkdir -p app
@@ -21,11 +35,20 @@ jobs:
               namespace 'com.locsaver.app'
               compileSdk 34
               defaultConfig {
-                  applicationId 'com.locsaver.app'
+                  applicationId 'com.locsaver.app2'
                   minSdk 24
                   targetSdk 34
                   versionCode 1
                   versionName '1.0'
+              }
+              signingConfigs {
+                  debug {
+                      storeFile file('../release.keystore')
+                      storeType 'pkcs12'
+                      storePassword 'android'
+                      keyAlias 'k'
+                      keyPassword 'android'
+                  }
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -38,8 +61,10 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+              <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
               <application
-                  android:label="আমার লোকেশন"
+                  android:label="আমার লোকেশন+"
                   android:allowBackup="true"
                   android:theme="@android:style/Theme.Material.Light.NoActionBar">
                   <activity
@@ -111,6 +136,7 @@ jobs:
           .acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
           .del{color:var(--dan);border-color:var(--dan)}
           .sum{font-weight:600}
+          .near{border:2px solid var(--pri);border-radius:12px;padding:10px;margin:8px 0}
           label{font-size:14px}
           #msg{font-size:14px;margin-top:6px;min-height:18px;color:var(--dan)}
           #msg.ok{color:var(--ok)}
@@ -132,9 +158,11 @@ jobs:
 
           <div class="card">
           <div class="sum" id="sum"></div>
+          <div id="nearcard"></div>
           <div id="list"></div>
           <div class="row">
-          <button class="sec" id="near">🧭 কাছেরটা আগে সাজান</button>
+          <button class="sec" id="near">📍 আমার কাছের আগে সাজান</button>
+          <button class="sec" id="exp">📤 সব কপি (ব্যাকআপ)</button>
           <button class="sec del" id="clear">🗑 সব মুছুন</button>
           </div>
           <div class="row"><label><input type="checkbox" id="fromme" checked> আমার বর্তমান লোকেশন থেকে শুরু</label></div>
@@ -144,7 +172,7 @@ jobs:
 
           <script>
           (function(){
-          var KEY='locs-v2', items=[], editing=-1;
+          var KEY='locs-v2', items=[], editing=-1, me=null;
           var $=function(id){return document.getElementById(id)};
           var DMS=/(\d+)\s*[°º]\s*(\d+)\s*['′’]\s*([\d.]+)\s*["″”]?\s*([NSns])[\s,;]*(\d+)\s*[°º]\s*(\d+)\s*['′’]\s*([\d.]+)\s*["″”]?\s*([EWew])/;
           function load(){try{var v=window.Android?Android.load():localStorage.getItem(KEY);if(v)items=JSON.parse(v)||[]}catch(e){}}
@@ -186,7 +214,7 @@ jobs:
               h+='<div class="item"><div class="num">'+(i+1)+'</div><div class="info"><div class="nm">'+esc(it.name)+'</div>'+
               (it.phone?'<div class="ph">📞 '+esc(it.phone)+'</div>':'')+
               (it.addr?'<div class="ad">'+esc(it.addr)+'</div>':'')+
-              '<div class="co">'+fmt(it.lat)+', '+fmt(it.lng)+'</div>'+leg+
+              '<div class="co">'+fmt(it.lat)+', '+fmt(it.lng)+'</div>'+(me?'<div class="leg">📍 আপনার থেকে ≈ '+distTxt(hav(me,it))+'</div>':'')+leg+
               '<div class="acts"><a class="btn sm sec" href="https://www.google.com/maps/dir/?api=1&destination='+pt(it)+'">🧭 যান</a>'+
               (it.phone?'<a class="btn sm sec" href="tel:'+esc(it.phone.replace(/[^\d+]/g,''))+'">📞 কল</a>':'')+
               '<button class="sm sec" data-a="up" data-i="'+i+'">↑</button><button class="sm sec" data-a="dn" data-i="'+i+'">↓</button>'+
@@ -194,9 +222,19 @@ jobs:
               '<button class="sm sec del" data-a="rm" data-i="'+i+'">মুছুন</button></div></div></div>';
             });
             $('list').innerHTML=h||'<p class="hint">এখনও কোনো লোকেশন সেভ করা নেই।</p>';
+            nearCard();
             $('sum').textContent=items.length?('মোট '+items.length+'টি লোকেশন · ≈ '+distTxt(tot)):'সেভ করা লোকেশন';
             buildRoutes();
           }
+          function nearCard(){
+            var e=$('nearcard');
+            if(!items.length){e.innerHTML='';return}
+            if(!me){e.innerHTML='<p class="hint">📡 আপনার লোকেশন খোঁজা হচ্ছে… GPS অন আছে কিনা দেখুন।</p>';return}
+            var bi=0,bd=1e9;items.forEach(function(r,i){var d=hav(me,r);if(d<bd){bd=d;bi=i}});
+            var it=items[bi];
+            e.innerHTML='<div class="near"><div class="hint">সবচেয়ে কাছের স্টপ</div><div class="nm">'+(bi+1)+'. '+esc(it.name)+'</div><div class="leg">আপনার থেকে ≈ '+distTxt(bd)+' (সরলরেখায়)</div><div class="acts"><a class="btn" href="https://www.google.com/maps/dir/?api=1&travelmode=driving&dir_action=navigate&destination='+pt(it)+'">🧭 পথ দেখান</a></div></div>';
+          }
+          window.onLoc=function(lat,lng){me={lat:lat,lng:lng};if(editing===-1)render();else nearCard()};
           function buildRoutes(){
             var R=$('routes'),h='';R.innerHTML='';
             if(!items.length)return;
@@ -213,20 +251,29 @@ jobs:
             R.innerHTML=h;
           }
           function addText(t){
-            var good=0,bad=0,same=0;
-            t.split(/\n+/).forEach(function(l){
-              l=l.trim();if(!l)return;
+            var back=[],good=0,same=0,noise=/^(🧭 যান|↑|↓|✏️|মুছুন|📞 কল)$|আগেরটা থেকে|আপনার থেকে/;
+            t.split(/\n+/).forEach(function(raw){
+              var l=raw.trim();if(!l)return;
+              if(/^\d{1,3}$/.test(l)){back=[];return}
+              if(noise.test(l))return;
               var p=parseCoord(l);
-              if(!ok(p)){bad++;return}
+              if(!ok(p)){back.push(l);if(back.length>4)back.shift();return}
+              var rest=p.rest.replace(/https?:\/\/\S+/g,'').replace(/[@,;:]+/g,' ').replace(/\s+/g,' ').trim();
+              var nm='',ad='',ph='';
+              var pl=back.filter(function(x){return x.indexOf('📞')===0}),nn=back.filter(function(x){return x.indexOf('📞')!==0});
+              if(pl.length)ph=pl[pl.length-1].replace(/^📞\s*/,'');
+              if(rest)nm=rest;
+              else if(nn.length>1){nm=nn[nn.length-2];ad=nn[nn.length-1]}
+              else if(nn.length===1)nm=nn[0];
+              back=[];
               if(dup(p)){same++;return}
-              var nm=p.rest.replace(/https?:\/\/\S+/g,'').replace(/[@,;:]+/g,' ').replace(/\s+/g,' ').trim()||('লোকেশন '+(items.length+1));
-              items.push({name:nm,phone:'',addr:'',lat:p.lat,lng:p.lng});good++;
+              items.push({name:nm||('লোকেশন '+(items.length+1)),phone:ph,addr:ad,lat:p.lat,lng:p.lng});good++;
             });
             save();render();
-            if(bad)msg(bad+'টি লাইন পড়া যায়নি। কোঅর্ডিনেট বা লম্বা লিংক দিন।');
-            else if(same&&!good)msg('এটা আগেই সেভ করা আছে।');
-            else msg(good?good+'টি সেভ হয়েছে ✅':'',true);
-            if(good)$('inp').value='';
+            if(good)msg(good+'টি সেভ হয়েছে ✅'+(same?(' ('+same+'টি আগেই ছিল)'):''),true);
+            else if(same)msg('এগুলো আগেই সেভ করা আছে।');
+            else msg('কিছু পড়া যায়নি। কোঅর্ডিনেট বা লম্বা লিংক দিন।');
+            if(good||same)$('inp').value='';
           }
           window.incoming=function(text){
             var p=parseCoord(text);
@@ -245,6 +292,7 @@ jobs:
           };
           $('add').onclick=function(){addText($('inp').value)};
           $('paste').onclick=function(){
+            if(window.Android){var t=Android.paste();if(t){$('inp').value=t;addText(t)}else msg('ক্লিপবোর্ড ফাঁকা।');return}
             try{navigator.clipboard.readText().then(function(t){$('inp').value=t;addText(t)}).catch(function(){msg('ক্লিপবোর্ড পড়া যায়নি। বক্সে হাতে পেস্ট করুন।')})}
             catch(e){msg('ক্লিপবোর্ড পড়া যায়নি। বক্সে হাতে পেস্ট করুন।')}
           };
@@ -273,12 +321,17 @@ jobs:
           }
           $('near').onclick=function(){
             if(items.length<2)return;
-            if(navigator.geolocation){
-              navigator.geolocation.getCurrentPosition(function(p){nearest({lat:p.coords.latitude,lng:p.coords.longitude})},function(){nearest(null)},{timeout:6000});
-            }else nearest(null);
+            if(!me){msg('আপনার লোকেশন এখনও পাওয়া যায়নি। GPS অন করে একটু অপেক্ষা করুন।');return}
+            nearest(me);msg('কাছের ক্রমে সাজানো হয়েছে ✅',true);
+          };
+          $('exp').onclick=function(){
+            if(!items.length)return;
+            var t=items.map(function(it,i){return (i+1)+'\n'+it.name+(it.phone?'\n📞 '+it.phone:'')+(it.addr?'\n'+it.addr:'')+'\n'+it.lat+', '+it.lng}).join('\n');
+            try{if(window.Android)Android.copy(t);else navigator.clipboard.writeText(t);msg(items.length+'টি লোকেশন কপি হয়েছে ✅ নোট অ্যাপে রেখে দিন।',true)}catch(e){msg('কপি করা যায়নি।')}
           };
           $('fromme').onchange=buildRoutes;
           load();render();
+          try{if(window.Android)Android.startLoc()}catch(e){}
           })();
           </script>
           </body>
@@ -288,7 +341,15 @@ jobs:
           cat > app/src/main/java/com/locsaver/app/MainActivity.java <<'EOF_3'
           package com.locsaver.app;
 
+          import android.Manifest;
           import android.app.Activity;
+          import android.content.ClipData;
+          import android.content.ClipboardManager;
+          import android.content.Context;
+          import android.content.pm.PackageManager;
+          import android.location.Location;
+          import android.location.LocationListener;
+          import android.location.LocationManager;
           import android.content.ActivityNotFoundException;
           import android.content.Intent;
           import android.content.SharedPreferences;
@@ -313,6 +374,65 @@ jobs:
               private boolean loaded = false;
               private String pending = null;
               private SharedPreferences sp;
+              private LocationManager lm;
+              private boolean locOn = false;
+              private final LocationListener ll = new LocationListener() {
+                  public void onLocationChanged(Location l) {
+                      pushLoc(l);
+                  }
+
+                  public void onStatusChanged(String p, int st, Bundle e) {
+                  }
+
+                  public void onProviderEnabled(String p) {
+                  }
+
+                  public void onProviderDisabled(String p) {
+                  }
+              };
+
+              private void beginLoc() {
+                  if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}, 7);
+                      return;
+                  }
+                  try {
+                      lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+                      lm.removeUpdates(ll);
+                      String[] provs = {LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER};
+                      for (String pv : provs) {
+                          if (lm.isProviderEnabled(pv)) {
+                              lm.requestLocationUpdates(pv, 4000, 5, ll);
+                              Location last = lm.getLastKnownLocation(pv);
+                              if (last != null) pushLoc(last);
+                          }
+                      }
+                  } catch (SecurityException ignored) {
+                  }
+              }
+
+              private void pushLoc(Location l) {
+                  if (!loaded) return;
+                  web.evaluateJavascript("window.onLoc(" + l.getLatitude() + "," + l.getLongitude() + "," + l.getAccuracy() + ")", null);
+              }
+
+              @Override
+              public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
+                  super.onRequestPermissionsResult(code, perms, res);
+                  if (code == 7 && res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) beginLoc();
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  if (locOn) beginLoc();
+              }
+
+              @Override
+              protected void onPause() {
+                  super.onPause();
+                  if (lm != null) lm.removeUpdates(ll);
+              }
 
               @Override
               protected void onCreate(Bundle b) {
@@ -458,6 +578,37 @@ jobs:
                   }
 
                   @JavascriptInterface
+                  public void startLoc() {
+                      runOnUiThread(new Runnable() {
+                          @Override
+                          public void run() {
+                              locOn = true;
+                              beginLoc();
+                          }
+                      });
+                  }
+
+                  @JavascriptInterface
+                  public void copy(String s) {
+                      ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                      cm.setPrimaryClip(ClipData.newPlainText("loc", s));
+                  }
+
+                  @JavascriptInterface
+                  public String paste() {
+                      try {
+                          ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                          ClipData d = cm.getPrimaryClip();
+                          if (d != null && d.getItemCount() > 0) {
+                              CharSequence c = d.getItemAt(0).coerceToText(MainActivity.this);
+                              return c == null ? "" : c.toString();
+                          }
+                      } catch (Exception ignored) {
+                      }
+                      return "";
+                  }
+
+                  @JavascriptInterface
                   public void save(String s) {
                       sp.edit().putString("items", s).apply();
                   }
@@ -490,10 +641,6 @@ jobs:
           rootProject.name = 'LocSaver'
           include ':app'
           EOF_6
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
